@@ -76,21 +76,9 @@ def get_artifact_text(artifact):
 
 
 def is_task_state(state, expected_state):
-    """Compare task states safely."""
+    """Compare Protocol Buffers task-state enum values."""
 
-    if state is None:
-        return False
-
-    if state == expected_state:
-        return True
-
-    expected_name = getattr(
-        expected_state,
-        "name",
-        str(expected_state)
-    )
-
-    return str(state).upper().endswith(expected_name.upper())
+    return state is not None and state == expected_state
 
 
 # ============================================================
@@ -209,13 +197,12 @@ async def contact_agent(agent_card, instruction):
         )
 
         client = await create_client(
-            httpx_client,
             agent_card,
-            client_config=client_config
+            client_config
         )
 
         message = Message(
-            role=Role.user,
+            role=Role.ROLE_USER,
             parts=[Part(text=instruction)],
             message_id=str(uuid.uuid4())
         )
@@ -269,10 +256,10 @@ async def contact_agent(agent_card, instruction):
                         None
                     )
 
-                    if is_task_state(state, TaskState.completed):
+                    if is_task_state(state, TaskState.TASK_STATE_COMPLETED):
                         task_completed = True
 
-                    elif is_task_state(state, TaskState.failed):
+                    elif is_task_state(state, TaskState.TASK_STATE_FAILED):
                         task_failed = True
 
                 # Status update
@@ -286,17 +273,17 @@ async def contact_agent(agent_card, instruction):
                         None
                     )
 
-                    if is_task_state(state, TaskState.completed):
+                    if is_task_state(state, TaskState.TASK_STATE_COMPLETED):
                         task_completed = True
 
-                    elif is_task_state(state, TaskState.failed):
+                    elif is_task_state(state, TaskState.TASK_STATE_FAILED):
                         task_failed = True
 
                     if getattr(status, "final", False):
                         task_completed = True
 
         finally:
-            client.close()
+            await client.close()
 
         answer = "\n".join(
             dict.fromkeys(answer_parts)
