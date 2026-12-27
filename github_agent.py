@@ -321,7 +321,7 @@ class GitHubAgentExecutor(AgentExecutor):
                 name="github_upload_result",
             )
 
-            # Mark task as completed
+            # Mark task as completed and send the final text response
             await updater.complete(
                 message=new_text_message(final_response)
             )

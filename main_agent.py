@@ -207,80 +207,130 @@ async def contact_agent(agent_card, instruction):
             message_id=str(uuid.uuid4())
         )
 
-        request = SendMessageRequest(
-            message=message
-        )
+        request = SendMessageRequest(message=message)
 
         answer_parts = []
         saw_task = False
         task_completed = False
         task_failed = False
 
+        def add_text(value):
+            if value and value.strip():
+                answer_parts.append(value.strip())
+
+        def collect_task(task):
+
+            nonlocal saw_task
+            nonlocal task_completed
+            nonlocal task_failed
+
+            saw_task = True
+
+            # Collect artifacts
+            for artifact in getattr(task, "artifacts", []) or []:
+                add_text(get_artifact_text(artifact))
+
+            # Collect conversation history
+            for history_message in getattr(task, "history", []) or []:
+                add_text(get_message_text(history_message))
+
+            # Collect final status message
+            status = getattr(task, "status", None)
+
+            if status:
+
+                add_text(
+                    get_message_text(
+                        getattr(status, "message", None)
+                    )
+                )
+
+                state = getattr(status, "state", None)
+
+                if is_task_state(
+                    state,
+                    TaskState.TASK_STATE_COMPLETED
+                ):
+                    task_completed = True
+
+                elif is_task_state(
+                    state,
+                    TaskState.TASK_STATE_FAILED
+                ):
+                    task_failed = True
+
         try:
 
             async for chunk in client.send_message(request):
 
-                # Direct message response
-                if getattr(chunk, "message", None):
+                # A2A ClientEvent may wrap its event in root
+                event = getattr(chunk, "root", chunk)
 
-                    text = get_message_text(chunk.message)
+                # Handle a task event
+                if getattr(event, "artifacts", None) is not None:
+                    collect_task(event)
 
-                    if text:
-                        answer_parts.append(text)
+                # Handle wrapped task response
+                task = getattr(event, "task", None)
 
-                # Artifact update
-                if getattr(chunk, "artifact", None):
+                if task is not None:
+                    collect_task(task)
 
-                    text = get_artifact_text(chunk.artifact)
+                # Handle direct message
+                direct_message = getattr(event, "message", None)
 
-                    if text:
-                        answer_parts.append(text)
+                if direct_message is not None:
+                    add_text(get_message_text(direct_message))
 
-                # Task response
-                if getattr(chunk, "task", None):
+                # Handle direct artifact update
+                artifact = getattr(event, "artifact", None)
 
-                    saw_task = True
+                if artifact is not None:
+                    add_text(get_artifact_text(artifact))
 
-                    task = chunk.task
+                # Handle direct task status update
+                status_update = getattr(event, "status_update", None)
 
-                    for artifact in getattr(task, "artifacts", []) or []:
+                if status_update is not None:
 
-                        text = get_artifact_text(artifact)
-
-                        if text:
-                            answer_parts.append(text)
-
-                    state = getattr(
-                        getattr(task, "status", None),
-                        "state",
+                    status = getattr(
+                        status_update,
+                        "status",
                         None
                     )
 
-                    if is_task_state(state, TaskState.TASK_STATE_COMPLETED):
+                    if status:
+
+                        add_text(
+                            get_message_text(
+                                getattr(status, "message", None)
+                            )
+                        )
+
+                        state = getattr(status, "state", None)
+
+                        if is_task_state(
+                            state,
+                            TaskState.TASK_STATE_COMPLETED
+                        ):
+                            task_completed = True
+
+                        elif is_task_state(
+                            state,
+                            TaskState.TASK_STATE_FAILED
+                        ):
+                            task_failed = True
+
+                    if getattr(status_update, "final", False):
                         task_completed = True
 
-                    elif is_task_state(state, TaskState.TASK_STATE_FAILED):
-                        task_failed = True
-
-                # Status update
-                if getattr(chunk, "status_update", None):
-
-                    status = chunk.status_update
-
-                    state = getattr(
-                        getattr(status, "status", None),
-                        "state",
-                        None
-                    )
-
-                    if is_task_state(state, TaskState.TASK_STATE_COMPLETED):
-                        task_completed = True
-
-                    elif is_task_state(state, TaskState.TASK_STATE_FAILED):
-                        task_failed = True
-
-                    if getattr(status, "final", False):
-                        task_completed = True
+                # Handle direct task object
+                if (
+                    hasattr(event, "status")
+                    and hasattr(event, "id")
+                    and not hasattr(event, "task")
+                ):
+                    collect_task(event)
 
         finally:
             await client.close()
@@ -300,7 +350,10 @@ async def contact_agent(agent_card, instruction):
             )
 
         if not answer:
-            answer = "Agent completed the request but returned no text."
+            answer = (
+                "Agent completed the request, "
+                "but no text or artifact was received."
+            )
 
         print(f"\nResponse from {agent_card.name}:")
         print(answer)
