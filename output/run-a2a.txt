@@ -1,0 +1,63 @@
+TERM - 1
+
+.venv\Scripts\activate
+pip install -r requirements.txt
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python weather_agent.py
+
+===
+
+TERM - 2
+
+.venv\Scripts\activate
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python math_agent.py
+
+===
+
+TERM - 3
+
+.venv\Scripts\activate
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python main.py
+
+================================
+       MULTI-AGENT AI DEMO
+        Rule-Based Routing
+================================
+
+Ask something (or type exit): What is the weather in Bengaluru?
+
+Discovering available agents...
+
+Discovering weather_agent...
+Discovered: Weather Agent
+Description: Specialist agent for retrieving current weather.
+Skill: Weather Analysis
+
+Discovering math_agent...
+Discovered: Math Agent
+Description: Specialist agent for mathematical calculations.
+Skill: Temperature Conversion
+
+Selected Agent: Weather Agent
+Instruction: What is the weather in Bengaluru?
+
+Sending request to A2A Agent...
+
+================================
+             RESPONSE
+================================
+{
+  "city": "Bengaluru",
+  "country": "India",
+  "temperature_celsius": 27.8,
+  "humidity": 35,
+  "weather_code": 0
+}
+
+Ask something (or type exit): exit
+
+Exiting Multi-Agent Demo...
+
+===
