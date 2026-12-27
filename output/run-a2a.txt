@@ -19,7 +19,7 @@ TERM - 3
 
 .venv\Scripts\activate
 
-(.venv) PS C:\Workspaces\multi-agent-demo> python main.py
+(.venv) PS C:\Workspaces\multi-agent-demo> python main_agent.py
 
 ================================
        MULTI-AGENT AI DEMO
