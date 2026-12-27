@@ -1,7 +1,8 @@
-
 import re
 import sys
-import asyncio
+import json
+
+from datetime import datetime, timezone
 from pathlib import Path
 
 import uvicorn
@@ -38,6 +39,51 @@ from a2a.server.tasks import InMemoryTaskStore
 from starlette.applications import Starlette
 
 
+# --------------------------------------------------
+# WEATHER JSON FILE
+# --------------------------------------------------
+
+WEATHER_FILE = Path(__file__).with_name("weather_records.json")
+
+
+def save_weather_record(city: str, weather_result: str):
+
+    # Create file if it doesn't exist
+    if WEATHER_FILE.exists():
+        try:
+            records = json.loads(
+                WEATHER_FILE.read_text(encoding="utf-8-sig")
+            )
+        except json.JSONDecodeError:
+            raise ValueError("weather_records.json contains invalid JSON")
+    else:
+        records = []
+
+    if not isinstance(records, list):
+        raise ValueError("Weather records must be a JSON list.")
+
+    # Save the complete MCP response.
+    # This avoids assuming a particular weather response format.
+    record = {
+        "city": city,
+        "weather": weather_result,
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    records.append(record)
+
+    WEATHER_FILE.write_text(
+        json.dumps(records, indent=4, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    print(f"[SUCCESS] Weather record saved for {city}")
+
+
+# --------------------------------------------------
+# WEATHER MCP CLIENT
+# --------------------------------------------------
+
 async def get_weather_from_mcp(city: str) -> str:
 
     server_file = str(
@@ -55,7 +101,6 @@ async def get_weather_from_mcp(city: str) -> str:
 
             await session.initialize()
 
-            # Discover available MCP tools
             tools = await session.list_tools()
 
             available_tools = [
@@ -65,7 +110,6 @@ async def get_weather_from_mcp(city: str) -> str:
             if "get_weather" not in available_tools:
                 raise RuntimeError("get_weather tool not found")
 
-            # Call MCP tool
             result = await session.call_tool(
                 "get_weather",
                 arguments={"city": city},
@@ -80,6 +124,10 @@ async def get_weather_from_mcp(city: str) -> str:
                 if hasattr(item, "text")
             )
 
+
+# --------------------------------------------------
+# WEATHER A2A AGENT
+# --------------------------------------------------
 
 class WeatherAgentExecutor(AgentExecutor):
 
@@ -102,14 +150,16 @@ class WeatherAgentExecutor(AgentExecutor):
         )
 
         try:
+
             await updater.update_status(
                 state=TaskState.TASK_STATE_WORKING,
-                message=new_text_message("Getting weather information..."),
+                message=new_text_message(
+                    "Getting weather information..."
+                ),
             )
 
             query = get_message_text(context.message)
 
-            # Extract city after "in" or "for"
             match = re.search(
                 r"\b(?:in|for)\s+([A-Za-z][A-Za-z .'-]*?)(?:[?.!,]|$)",
                 query,
@@ -123,12 +173,23 @@ class WeatherAgentExecutor(AgentExecutor):
 
             city = match.group(1).strip()
 
+            # Step 1: Get weather from MCP
             result = await get_weather_from_mcp(city)
+
+            # Step 2: Save weather result locally
+            save_weather_record(city, result)
+
+            # Step 3: Return result to Main Agent
+            response = (
+                f"Weather information for {city}:\n\n"
+                f"{result}\n\n"
+                "Weather record saved to weather_records.json."
+            )
 
             await updater.add_artifact(
                 parts=[
                     new_text_part(
-                        text=result,
+                        text=response,
                         media_type="text/plain",
                     )
                 ]
@@ -136,10 +197,14 @@ class WeatherAgentExecutor(AgentExecutor):
 
             await updater.update_status(
                 state=TaskState.TASK_STATE_COMPLETED,
-                message=new_text_message("Weather request completed."),
+                message=new_text_message(
+                    "Weather request completed and record saved."
+                ),
             )
 
         except Exception as exc:
+
+            print(f"[ERROR] Weather Agent: {exc}", flush=True)
 
             await updater.update_status(
                 state=TaskState.TASK_STATE_FAILED,
@@ -151,20 +216,32 @@ class WeatherAgentExecutor(AgentExecutor):
         context: RequestContext,
         event_queue: EventQueue,
     ) -> None:
-        raise NotImplementedError("Cancellation is not supported.")
 
+        raise NotImplementedError(
+            "Cancellation is not supported."
+        )
+
+
+# --------------------------------------------------
+# AGENT CARD
+# --------------------------------------------------
 
 skill = AgentSkill(
     id="weather_analysis",
     name="Weather Analysis",
-    description="Gets current weather information for a city.",
-    tags=["weather", "temperature", "humidity"],
-    examples=["What is the weather in Bengaluru?"],
+    description="Gets current weather and saves weather records locally.",
+    tags=["weather", "temperature", "humidity", "json"],
+    examples=[
+        "What is the weather in Bengaluru?"
+    ],
 )
 
 agent_card = AgentCard(
     name="Weather Agent",
-    description="Specialist agent for retrieving current weather.",
+    description=(
+        "Specialist agent for retrieving current weather "
+        "and saving weather records."
+    ),
     version="1.0.0",
     supported_interfaces=[
         AgentInterface(
@@ -178,6 +255,11 @@ agent_card = AgentCard(
     capabilities=AgentCapabilities(streaming=False),
     skills=[skill],
 )
+
+
+# --------------------------------------------------
+# A2A SERVER
+# --------------------------------------------------
 
 request_handler = DefaultRequestHandler(
     agent_executor=WeatherAgentExecutor(),
@@ -193,7 +275,19 @@ app = Starlette(
 )
 
 
+# --------------------------------------------------
+# START SERVER
+# --------------------------------------------------
+
 if __name__ == "__main__":
+
+    print("================================")
+    print("          WEATHER AGENT")
+    print("================================")
+
+    print(f"Port: 9999")
+    print(f"Weather file: {WEATHER_FILE}")
+
     uvicorn.run(
         app,
         host="127.0.0.1",

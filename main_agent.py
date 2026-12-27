@@ -1,334 +1,499 @@
-
 import asyncio
 import uuid
+import re
 import httpx
 
-from a2a.client import (
-    A2ACardResolver,
-    create_client,
-    ClientConfig,
-)
-
-from a2a.types import (
-    Message,
-    Part,
-    Role,
-    SendMessageRequest,
-)
+from a2a.client import A2ACardResolver, create_client, ClientConfig
+from a2a.types import Message, Part, Role, SendMessageRequest, TaskState
 
 
-# --------------------------------------------------
-# 1. AGENT CONFIGURATION
-# --------------------------------------------------
+# ============================================================
+# AGENT CONFIGURATION
+# ============================================================
 
 AGENTS = {
-    "weather_agent": "http://127.0.0.1:9999",
-    "math_agent": "http://127.0.0.1:9998",
+    "weather_agent": {
+        "url": "http://127.0.0.1:9999",
+        "enabled": True,
+    },
+
+    "math_agent": {
+        "url": "http://127.0.0.1:9998",
+        "enabled": False,
+    },
+
+    "github_agent": {
+        "url": "http://127.0.0.1:9997",
+        "enabled": True,
+    },
 }
 
 
-# --------------------------------------------------
-# 2. HELPER FUNCTIONS
-# --------------------------------------------------
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
 
 def get_message_text(message):
     """Extract text from an A2A message."""
 
-    if not message:
+    if not message or not getattr(message, "parts", None):
         return ""
 
-    result = []
+    texts = []
 
     for part in message.parts:
-        if hasattr(part, "text") and part.text:
-            result.append(part.text)
+        text = getattr(part, "text", None)
 
-    return "\n".join(result)
+        if text is None:
+            root = getattr(part, "root", None)
+            text = getattr(root, "text", None)
+
+        if text:
+            texts.append(text)
+
+    return "\n".join(texts)
 
 
 def get_artifact_text(artifact):
     """Extract text from an A2A artifact."""
 
-    if not artifact:
+    if not artifact or not getattr(artifact, "parts", None):
         return ""
 
-    result = []
+    texts = []
 
     for part in artifact.parts:
-        if hasattr(part, "text") and part.text:
-            result.append(part.text)
+        text = getattr(part, "text", None)
 
-    return "\n".join(result)
+        if text is None:
+            root = getattr(part, "root", None)
+            text = getattr(root, "text", None)
+
+        if text:
+            texts.append(text)
+
+    return "\n".join(texts)
 
 
-# --------------------------------------------------
-# 3. DISCOVER AGENTS USING AGENT CARDS
-# --------------------------------------------------
+def is_task_state(state, expected_state):
+    """Compare task states safely."""
+
+    if state is None:
+        return False
+
+    if state == expected_state:
+        return True
+
+    expected_name = getattr(
+        expected_state,
+        "name",
+        str(expected_state)
+    )
+
+    return str(state).upper().endswith(expected_name.upper())
+
+
+# ============================================================
+# AGENT DISCOVERY
+# ============================================================
 
 async def discover_agents():
 
-    discovered_agents = {}
-
     print("\nDiscovering available agents...")
 
-    async with httpx.AsyncClient(timeout=15.0) as http_client:
+    discovered_agents = {}
 
-        for agent_id, base_url in AGENTS.items():
+    async with httpx.AsyncClient(timeout=30.0) as httpx_client:
+
+        for agent_id, config in AGENTS.items():
+
+            # Skip agents that are disabled
+            if not config["enabled"]:
+                print(f"\nSkipping {agent_id}: Disabled")
+                continue
+
+            base_url = config["url"]
+
+            print(f"\nDiscovering {agent_id}...")
 
             try:
-                print(f"\nDiscovering {agent_id}...")
-
                 resolver = A2ACardResolver(
-                    httpx_client=http_client,
-                    base_url=base_url,
+                    httpx_client=httpx_client,
+                    base_url=base_url
                 )
 
-                card = await resolver.get_agent_card()
+                agent_card = await resolver.get_agent_card()
 
-                print(f"Discovered: {card.name}")
-                print(f"Description: {card.description}")
+                discovered_agents[agent_id] = agent_card
 
-                for skill in card.skills:
-                    print(f"Skill: {skill.name}")
+                print(f"Discovered: {agent_card.name}")
+                print(f"Description: {agent_card.description}")
 
-                discovered_agents[agent_id] = {
-                    "card": card,
-                    "name": card.name,
-                    "description": card.description,
-                    "skills": card.skills,
-                }
+                if agent_card.skills:
+                    for skill in agent_card.skills:
+                        print(f"Skill: {skill.name}")
 
             except Exception as error:
-                print(
-                    f"Could not discover {agent_id}: {error}"
-                )
+                print(f"Could not discover {agent_id}: {error}")
 
     return discovered_agents
 
 
-# --------------------------------------------------
-# 4. RULE-BASED AGENT SELECTION
-# --------------------------------------------------
+# ============================================================
+# REQUEST CLASSIFICATION
+# ============================================================
 
-def choose_agent(question, discovered_agents):
+def is_weather_request(question):
 
-    question_lower = question.lower()
+    question = question.lower()
 
-    # Weather-related questions
-    if (
-        "weather" in question_lower
-        or "temperature in" in question_lower
-        or "forecast" in question_lower
-    ):
+    return any(
+        keyword in question
+        for keyword in [
+            "weather",
+            "temperature in",
+            "forecast"
+        ]
+    )
 
-        if "weather_agent" in discovered_agents:
-            return "weather_agent"
 
-    # Math and temperature-conversion questions
-    if (
-        "convert" in question_lower
-        or "celsius" in question_lower
-        or "fahrenheit" in question_lower
-        or "temperature conversion" in question_lower
-    ):
+def is_github_request(question):
 
-        if "math_agent" in discovered_agents:
-            return "math_agent"
+    question = question.lower()
+
+    has_github = "github" in question
+
+    has_action = any(
+        keyword in question
+        for keyword in [
+            "save",
+            "upload",
+            "push",
+            "store"
+        ]
+    )
+
+    return has_github and has_action
+
+
+def extract_city(question):
+
+    match = re.search(
+        r"\b(?:in|for)\s+(.+?)(?:\s+and\s+(?:save|upload|push|store).*)?$",
+        question,
+        re.IGNORECASE
+    )
+
+    if match:
+        return match.group(1).strip(" .,?!")
 
     return None
 
 
-# --------------------------------------------------
-# 5. CONTACT SELECTED AGENT USING A2A
-# --------------------------------------------------
+# ============================================================
+# CONTACT AN AGENT
+# ============================================================
 
 async def contact_agent(agent_card, instruction):
 
-    # Increase HTTP timeout to 60 seconds.
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(
-            60.0,
-            connect=10.0,
-        )
-    ) as http_client:
+    print(f"\nSending request to: {agent_card.name}")
+    print(f"Instruction: {instruction}")
+
+    timeout = httpx.Timeout(120.0)
+
+    async with httpx.AsyncClient(timeout=timeout) as httpx_client:
 
         client_config = ClientConfig(
-            httpx_client=http_client
+            httpx_client=httpx_client,
+            streaming=True
         )
 
         client = await create_client(
+            httpx_client,
             agent_card,
-            client_config=client_config,
+            client_config=client_config
         )
+
+        message = Message(
+            role=Role.user,
+            parts=[Part(text=instruction)],
+            message_id=str(uuid.uuid4())
+        )
+
+        request = SendMessageRequest(
+            message=message
+        )
+
+        answer_parts = []
+        saw_task = False
+        task_completed = False
+        task_failed = False
 
         try:
 
-            # Create the user's A2A message
-            message = Message(
-                role=Role.ROLE_USER,
-                message_id=str(uuid.uuid4()),
-                context_id=str(uuid.uuid4()),
-                parts=[
-                    Part(text=instruction)
-                ],
-            )
-
-            request = SendMessageRequest(
-                message=message
-            )
-
-            answer = None
-
-            print("\nSending request to A2A Agent...")
-
-            # Receive the agent's response
             async for chunk in client.send_message(request):
 
-                # Case 1: Direct message response
-                if chunk.HasField("message"):
+                # Direct message response
+                if getattr(chunk, "message", None):
 
-                    answer = get_message_text(
-                        chunk.message
-                    )
+                    text = get_message_text(chunk.message)
 
-                # Case 2: Artifact response
-                elif chunk.HasField("artifact_update"):
+                    if text:
+                        answer_parts.append(text)
 
-                    answer = get_artifact_text(
-                        chunk.artifact_update.artifact
-                    )
+                # Artifact update
+                if getattr(chunk, "artifact", None):
 
-                # Case 3: Task response
-                elif chunk.HasField("task"):
+                    text = get_artifact_text(chunk.artifact)
+
+                    if text:
+                        answer_parts.append(text)
+
+                # Task response
+                if getattr(chunk, "task", None):
+
+                    saw_task = True
 
                     task = chunk.task
 
-                    if task.artifacts:
+                    for artifact in getattr(task, "artifacts", []) or []:
 
-                        answer = get_artifact_text(
-                            task.artifacts[-1]
-                        )
+                        text = get_artifact_text(artifact)
 
-                # Case 4: Status update
-                elif chunk.HasField("status_update"):
+                        if text:
+                            answer_parts.append(text)
 
-                    status = chunk.status_update.status
+                    state = getattr(
+                        getattr(task, "status", None),
+                        "state",
+                        None
+                    )
 
-                    if status.message:
+                    if is_task_state(state, TaskState.completed):
+                        task_completed = True
 
-                        print(
-                            "Agent status:",
-                            get_message_text(
-                                status.message
-                            )
-                        )
+                    elif is_task_state(state, TaskState.failed):
+                        task_failed = True
 
-            if not answer:
+                # Status update
+                if getattr(chunk, "status_update", None):
 
-                raise RuntimeError(
-                    "Agent returned no answer."
-                )
+                    status = chunk.status_update
 
-            return answer
+                    state = getattr(
+                        getattr(status, "status", None),
+                        "state",
+                        None
+                    )
+
+                    if is_task_state(state, TaskState.completed):
+                        task_completed = True
+
+                    elif is_task_state(state, TaskState.failed):
+                        task_failed = True
+
+                    if getattr(status, "final", False):
+                        task_completed = True
 
         finally:
+            client.close()
 
-            await client.close()
+        answer = "\n".join(
+            dict.fromkeys(answer_parts)
+        ).strip()
+
+        if task_failed:
+            raise RuntimeError(
+                f"{agent_card.name} reported task failure."
+            )
+
+        if saw_task and not task_completed:
+            raise RuntimeError(
+                f"{agent_card.name} did not confirm task completion."
+            )
+
+        if not answer:
+            answer = "Agent completed the request but returned no text."
+
+        print(f"\nResponse from {agent_card.name}:")
+        print(answer)
+
+        return {
+            "success": True,
+            "response": answer
+        }
 
 
-# --------------------------------------------------
-# 6. PROCESS USER QUESTION
-# --------------------------------------------------
+# ============================================================
+# WEATHER + GITHUB WORKFLOW
+# ============================================================
+
+async def weather_github_workflow(question, discovered_agents):
+
+    if "weather_agent" not in discovered_agents:
+        return "Weather Agent is not available."
+
+    if "github_agent" not in discovered_agents:
+        return "GitHub Agent is not available."
+
+    city = extract_city(question)
+
+    if not city:
+        return (
+            "I could not identify the city. "
+            "Please mention the city in your question."
+        )
+
+    # STEP 1: Get weather
+    print("\n================================")
+    print("STEP 1: WEATHER AGENT")
+    print("================================")
+
+    weather_instruction = (
+        f"What is the weather in {city}?"
+    )
+
+    weather_result = await contact_agent(
+        discovered_agents["weather_agent"],
+        weather_instruction
+    )
+
+    if not weather_result["success"]:
+        return "Weather task failed. GitHub upload was skipped."
+
+    # STEP 2: Upload the saved JSON file to GitHub
+    print("\n================================")
+    print("STEP 2: GITHUB AGENT")
+    print("================================")
+
+    github_instruction = (
+        "Upload weather_records.json to GitHub."
+    )
+
+    github_result = await contact_agent(
+        discovered_agents["github_agent"],
+        github_instruction
+    )
+
+    if not github_result["success"]:
+        return (
+            "Weather was retrieved and saved locally, "
+            "but the GitHub upload failed."
+        )
+
+    # STEP 3: Combined response
+    return (
+        "\nWORKFLOW COMPLETED\n\n"
+        "WEATHER RESULT:\n"
+        f"{weather_result['response']}\n\n"
+        "GITHUB RESULT:\n"
+        f"{github_result['response']}"
+    )
+
+
+# ============================================================
+# MAIN REQUEST PROCESSING
+# ============================================================
 
 async def process_question(question):
 
-    # Step 1: Discover available agents
     discovered_agents = await discover_agents()
 
     if not discovered_agents:
-
         return "No agents are currently available."
 
-    # Step 2: Select the appropriate agent
-    selected_agent_id = choose_agent(
-        question,
-        discovered_agents,
-    )
+    # Weather + GitHub workflow
+    if (
+        is_weather_request(question)
+        and is_github_request(question)
+    ):
 
-    if not selected_agent_id:
-
-        return (
-            "Sorry, I could not identify a suitable agent "
-            "for your question."
-        )
-
-    selected_agent = discovered_agents[
-        selected_agent_id
-    ]
-
-    print(
-        f"\nSelected Agent: {selected_agent['name']}"
-    )
-
-    print(
-        f"Instruction: {question}"
-    )
-
-    # Step 3: Contact the selected agent
-    try:
-
-        response = await contact_agent(
-            selected_agent["card"],
+        return await weather_github_workflow(
             question,
+            discovered_agents
         )
 
-        return response
+    # Weather-only request
+    if is_weather_request(question):
 
-    except Exception as error:
+        if "weather_agent" not in discovered_agents:
+            return "Weather Agent is not available."
 
-        return f"Error communicating with agent: {error}"
+        result = await contact_agent(
+            discovered_agents["weather_agent"],
+            question
+        )
+
+        return result["response"]
+
+    # GitHub-only request
+    if is_github_request(question):
+
+        if "github_agent" not in discovered_agents:
+            return "GitHub Agent is not available."
+
+        result = await contact_agent(
+            discovered_agents["github_agent"],
+            question
+        )
+
+        return result["response"]
+
+    return (
+        "I could not identify which agent should handle this request. "
+        "Currently, the available workflows are Weather and GitHub."
+    )
 
 
-# --------------------------------------------------
-# 7. MAIN USER INTERFACE
-# --------------------------------------------------
+# ============================================================
+# MAIN CLI
+# ============================================================
 
 async def main():
 
     print("\n================================")
     print("       MULTI-AGENT AI DEMO")
-    print("        Rule-Based Routing")
     print("================================")
+
+    print("\nEnabled agents:")
+
+    for agent_id, config in AGENTS.items():
+
+        status = (
+            "Enabled"
+            if config["enabled"]
+            else "Disabled"
+        )
+
+        print(f"{agent_id}: {status}")
 
     while True:
 
         question = input(
             "\nAsk something (or type exit): "
-        )
+        ).strip()
 
-        if question.lower().strip() == "exit":
-
-            print("\nExiting Multi-Agent Demo...")
+        if question.lower() == "exit":
+            print("\nExiting Multi-Agent AI Demo.")
             break
 
-        if not question.strip():
-
+        if not question:
             continue
 
-        response = await process_question(
-            question
-        )
+        try:
 
-        print("\n================================")
-        print("             RESPONSE")
-        print("================================")
+            response = await process_question(question)
 
-        print(response)
+            print("\n================================")
+            print("FINAL RESPONSE")
+            print("================================")
+            print(response)
 
+        except Exception as error:
 
-# --------------------------------------------------
-# 8. APPLICATION ENTRY POINT
-# --------------------------------------------------
+            print("\nAn error occurred:")
+            print(error)
+
 
 if __name__ == "__main__":
 
