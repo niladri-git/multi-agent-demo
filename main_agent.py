@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 import re
+import json
 import httpx
 
 from a2a.client import A2ACardResolver, create_client, ClientConfig
@@ -79,6 +80,95 @@ def is_task_state(state, expected_state):
     """Compare Protocol Buffers task-state enum values."""
 
     return state is not None and state == expected_state
+
+
+# ============================================================
+# WORKFLOW RESULT FORMATTING
+# ============================================================
+
+def extract_json_object(text):
+    """Extract a JSON object embedded in an agent response."""
+
+    if not text:
+        return None
+
+    start = text.find("{")
+    end = text.rfind("}")
+
+    if start == -1 or end == -1 or end < start:
+        return None
+
+    try:
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+def format_weather_summary(weather_response):
+    """Create a short weather summary from the Weather Agent response."""
+
+    data = extract_json_object(weather_response)
+
+    if not isinstance(data, dict):
+        return weather_response.strip()
+
+    city = data.get("city", "Unknown")
+    country = data.get("country", "")
+    temperature = data.get("temperature_celsius")
+    humidity = data.get("humidity")
+    weather_code = data.get("weather_code")
+
+    location = f"{city}, {country}" if country else city
+    lines = [f"Location: {location}"]
+
+    if temperature is not None:
+        lines.append(f"Temperature: {temperature}°C")
+
+    if humidity is not None:
+        lines.append(f"Humidity: {humidity}%")
+
+    if weather_code is not None:
+        lines.append(f"Weather code: {weather_code}")
+
+    lines.append("Local file: weather_records.json")
+
+    return "\n".join(lines)
+
+
+def format_github_summary(github_response):
+    """Show upload details without dumping the complete MCP response."""
+
+    repository_match = re.search(
+        r"Repository:\s*(.+)", github_response
+    )
+    branch_match = re.search(
+        r"Branch:\s*(.+)", github_response
+    )
+    file_match = re.search(
+        r"File:\s*(.+)", github_response
+    )
+
+    data = extract_json_object(github_response)
+    commit_sha = None
+
+    if isinstance(data, dict):
+        commit_sha = (data.get("object") or {}).get("sha")
+
+    lines = ["Upload status: Successful"]
+
+    if repository_match:
+        lines.append(f"Repository: {repository_match.group(1).strip()}")
+
+    if branch_match:
+        lines.append(f"Branch: {branch_match.group(1).strip()}")
+
+    if file_match:
+        lines.append(f"File: {file_match.group(1).strip()}")
+
+    if commit_sha:
+        lines.append(f"Commit: {commit_sha}")
+
+    return "\n".join(lines)
 
 
 # ============================================================
@@ -421,13 +511,21 @@ async def weather_github_workflow(question, discovered_agents):
             "but the GitHub upload failed."
         )
 
-    # STEP 3: Combined response
+    # STEP 3: Build a concise final summary
+    weather_summary = format_weather_summary(
+        weather_result["response"]
+    )
+
+    github_summary = format_github_summary(
+        github_result["response"]
+    )
+
     return (
-        "\nWORKFLOW COMPLETED\n\n"
-        "WEATHER RESULT:\n"
-        f"{weather_result['response']}\n\n"
-        "GITHUB RESULT:\n"
-        f"{github_result['response']}"
+        "\nWORKFLOW COMPLETED SUCCESSFULLY\n\n"
+        "WEATHER SUMMARY\n"
+        f"{weather_summary}\n\n"
+        "GITHUB UPLOAD\n"
+        f"{github_summary}"
     )
 
 
