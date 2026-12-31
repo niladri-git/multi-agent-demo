@@ -1,0 +1,121 @@
+This agent gets the weather and saves the results to Github
+
+TERM - 1
+
+.venv\Scripts\activate
+pip install -r requirements.txt
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python weather_agent.py
+
+===
+
+TERM - 2
+
+.venv\Scripts\activate
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python github_agent.py
+
+===
+
+TERM - 3
+
+.venv\Scripts\activate
+
+(.venv) PS C:\Workspaces\multi-agent-demo> python main_agent.py
+
+================================
+       MULTI-AGENT AI DEMO
+================================
+
+Enabled agents:
+weather_agent: Enabled
+math_agent: Disabled
+github_agent: Enabled
+
+Ask something (or type exit): Tell me the current weather in Kolkata and save the result to GitHub.
+
+Discovering available agents...
+
+Discovering weather_agent...
+Discovered: Weather Agent
+Description: Specialist agent for retrieving current weather and saving weather records.
+Skill: Weather Analysis
+
+Skipping math_agent: Disabled
+
+Discovering github_agent...
+Discovered: GitHub Agent
+Description: Specialist agent for uploading files to GitHub using the remote GitHub MCP server.
+Skill: GitHub Upload
+
+================================
+STEP 1: WEATHER AGENT
+================================
+
+Sending request to: Weather Agent
+Instruction: What is the weather in Kolkata?
+
+Response from Weather Agent:
+Weather information for Kolkata:
+
+{
+  "city": "Kolkata",
+  "country": "India",
+  "temperature_celsius": 25.3,
+  "humidity": 56,
+  "weather_code": 0
+}
+
+Weather record saved to weather_records.json.
+What is the weather in Kolkata?
+Getting weather information...
+Weather request completed and record saved.
+
+================================
+STEP 2: GITHUB AGENT
+================================
+
+Sending request to: GitHub Agent
+Instruction: Upload weather_records.json to GitHub.
+
+Response from GitHub Agent:
+Upload weather_records.json to GitHub.
+GitHub Agent is processing the upload.
+GitHub upload completed successfully.
+
+Repository: niladri-git/temp
+Branch: main
+File: weather_records.json
+
+MCP Response:
+{"ref":"refs/heads/main","url":"https://api.github.com/repos/niladri-git/temp/git/refs/heads/main","object":{"type":"commit","sha":"0094bc0c4caad7b5d5c30a8a30da9202737e7824","url":"https://api.github.com/repos/niladri-git/temp/git/commits/0094bc0c4caad7b5d5c30a8a30da9202737e7824"},"node_id":"REF_kwDOWjxe_69yZWZzL2hlYWRzL21haW4"}
+
+================================
+FINAL RESPONSE
+================================
+
+WORKFLOW COMPLETED SUCCESSFULLY
+
+WEATHER SUMMARY
+Location: Kolkata, India
+Temperature: 25.3°C
+Humidity: 56%
+Weather code: 0
+Local file: weather_records.json
+
+GITHUB UPLOAD
+Upload status: Successful
+Repository: niladri-git/temp
+Branch: main
+File: weather_records.json
+Commit: 0094bc0c4caad7b5d5c30a8a30da9202737e7824
+
+Ask something (or type exit): exit
+
+Exiting Multi-Agent AI Demo.
+
+===
+
+Note - Agents are Selected based on user query
+
+===
